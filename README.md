@@ -8,7 +8,7 @@ This program implements an NFT staking contract built with Anchor, leveraging th
 
 The program allows users to stake their Core NFTs in a non-custodial way and for a configurable minimum period. When unstaking, rewards are calculated based on how long the NFT was staked and minted to the user's token account.
 
-The staking state is stored directly on the NFT using the **Attribute Plugin**, and the NFT is locked using the **FreezeDelegate Plugin**.
+The staking state is stored directly on each NFT using the **Attribute Plugin**. The NFT is locked using the **FreezeDelegate Plugin**, and the collection's **Attribute Plugin** stores the aggregate `total_staked` count.
 
 ---
 
@@ -24,9 +24,14 @@ When staking, the plugin is added (or updated if it already exists from a previo
 
 The **Attribute Plugin** is an **authority-managed plugin** that stores key-value pairs directly on the asset, on-chain. This allows programs to read and write traits without touching off-chain metadata.
 
-This program uses two attributes on each NFT:
+This program uses three attributes on each NFT:
 - `staked` — `"true"` when the NFT is currently staked, `"false"` otherwise
-- `staked_at` — the Unix timestamp when the NFT was staked (reset to `"0"` on unstake)
+- `staked_at` — the original stake timestamp, used to enforce the minimum staking period (reset to `"0"` on unstake)
+- `last_claimed_at` — the reward accrual checkpoint, advanced on claims and reset to `"0"` on unstake
+
+Each collection also stores `total_staked` as a decimal string in its Attributes plugin. It starts at `"0"`, increments on stake, and decrements on unstake or burn.
+
+Staking adds a `BurnDelegate` plugin controlled by the collection update-authority PDA. This lets the program burn the NFT when its owner opts into the burn-to-earn instruction.
 
 ---
 
@@ -76,9 +81,17 @@ Unstakes the NFT and mints rewards to the user.
 
 - Validates the NFT is currently staked
 - Checks that the minimum freeze period has elapsed
-- Calculates the number of full days staked and mints `days * points_per_stake` reward tokens to the user's ATA
+- Calculates full reward days since the last claim (or stake) and mints `days * points_per_stake` reward tokens to the user's ATA
 - Resets the staking attributes (`staked = false`, `staked_at = 0`)
 - Thaws the asset (FreezeDelegate plugin stays on the asset with `false` state)
+
+### `claim_rewards`
+
+Mints all full-day rewards earned since the last stake or claim, without unstaking the NFT. It advances `last_claimed_at` by the claimed whole days (preserving any partial-day remainder), keeps the original `staked_at` for the minimum-stake-period check, and leaves the NFT frozen.
+
+### `burn_staked_nft`
+
+Permanently burns an NFT that is currently staked and mints its outstanding full-day rewards plus a one-time bonus equal to 365 days of the configured reward rate. It also decrements the collection's `total_staked` count.
 
 ---
 
