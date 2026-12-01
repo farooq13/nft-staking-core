@@ -14,6 +14,16 @@ pub enum StakingError {
     InvalidTimestamp,
     #[msg("NFT freeze period not elapsed")]
     FreezePeriodNotElapsed,
+    #[msg("No rewards are currently available")]
+    NoRewardsAvailable,
+    #[msg("Invalid collection staking statistics")]
+    InvalidCollectionStats,
     #[msg("Overflow")]
     Overflow,
+    #[msg("NFT transfers are currently closed")]
+    TransferWindowClosed,
+    #[msg("Funding amount must be greater than zero")]
+    InvalidAmount,
+    #[msg("Crank the transfer Oracle before transferring")]
+    OracleNotCranked,
 }
