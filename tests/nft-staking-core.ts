@@ -46,6 +46,16 @@ describe("nft-staking-core", () => {
     program.programId
   )[0];
 
+  const oracle = anchor.web3.PublicKey.findProgramAddressSync(
+    [Buffer.from("oracle"), collectionKeypair.publicKey.toBuffer()],
+    program.programId
+  )[0];
+
+  const crankVault = anchor.web3.PublicKey.findProgramAddressSync(
+    [Buffer.from("oracle_vault"), collectionKeypair.publicKey.toBuffer()],
+    program.programId
+  )[0];
+
   it("Create a collection", async () => {
     const collectionName = "Test Collection";
     const collectionUri = "https://example.com/collection";
@@ -55,6 +65,8 @@ describe("nft-staking-core", () => {
         payer: provider.wallet.publicKey,
         collection: collectionKeypair.publicKey,
         updateAuthority,
+        oracle,
+        crankVault,
         systemProgram: SystemProgram.programId,
         mplCoreProgram: MPL_CORE_PROGRAM_ID,
       })
@@ -62,6 +74,44 @@ describe("nft-staking-core", () => {
       .rpc();
     console.log("\nYour transaction signature", tx);
     console.log("Collection address", collectionKeypair.publicKey.toBase58());
+  });
+
+  it("Funds and permissionlessly cranks the transfer oracle", async () => {
+    await program.methods
+      .fundCrankVault(new anchor.BN(10_000_000))
+      .accountsPartial({
+        funder: provider.wallet.publicKey,
+        collection: collectionKeypair.publicKey,
+        crankVault,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+
+    const cranker = anchor.web3.Keypair.generate();
+    const airdropSignature = await provider.connection.requestAirdrop(
+      cranker.publicKey,
+      anchor.web3.LAMPORTS_PER_SOL
+    );
+    await provider.connection.confirmTransaction(airdropSignature);
+
+    await program.methods
+      .crankTransferOracle()
+      .accountsPartial({
+        cranker: cranker.publicKey,
+        collection: collectionKeypair.publicKey,
+        oracle,
+        crankVault,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([cranker])
+      .rpc();
+
+    const state = await program.account.oracleState.fetch(oracle);
+    expect(state.validationVersion).to.equal(1);
+    expect(state.createResult).to.equal(2);
+    expect(state.transferResult).to.be.oneOf([0, 1]);
+    expect(state.burnResult).to.equal(2);
+    expect(state.updateResult).to.equal(2);
   });
 
   it("Mint an NFT", async () => {
@@ -419,5 +469,132 @@ describe("nft-staking-core", () => {
           .amount
       )
     ).to.equal(balanceAfterBurn);
+  });
+
+  it("Transfers only during the approved UTC hours", async () => {
+    const openNft = anchor.web3.Keypair.generate();
+    const closedNft = anchor.web3.Keypair.generate();
+    for (const nft of [openNft, closedNft]) {
+      await program.methods
+        .mintNft("Transfer test NFT", "https://example.com/transfer-test")
+        .accountsPartial({
+          user: provider.wallet.publicKey,
+          nft: nft.publicKey,
+          collection: collectionKeypair.publicKey,
+          updateAuthority,
+          systemProgram: SystemProgram.programId,
+          mplCoreProgram: MPL_CORE_PROGRAM_ID,
+        })
+        .signers([nft])
+        .rpc();
+    }
+
+    const latestSlot = await provider.connection.getSlot("confirmed");
+    const latestBlockTime = await provider.connection.getBlockTime(latestSlot);
+    if (latestBlockTime === null) {
+      throw new Error("Unable to read current block time");
+    }
+    const currentTimestamp = Math.max(
+      latestBlockTime,
+      Math.floor(Date.now() / 1000)
+    );
+    const dayStart = Math.floor(currentTimestamp / 86400) * 86400;
+    let closeTimestamp = dayStart + 18 * 3600;
+    if (closeTimestamp <= currentTimestamp + 60) {
+      closeTimestamp += 86400;
+    }
+
+    await advanceTime({ absoluteTimestamp: closeTimestamp * 1000 });
+    await program.methods
+      .crankTransferOracle()
+      .accountsPartial({
+        cranker: provider.wallet.publicKey,
+        collection: collectionKeypair.publicKey,
+        oracle,
+        crankVault,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+
+    const openTimestamp = closeTimestamp + 16 * 3600;
+    await advanceTime({ absoluteTimestamp: openTimestamp * 1000 });
+    try {
+      await program.methods
+        .transferNft()
+        .accountsPartial({
+          user: provider.wallet.publicKey,
+          newOwner: anchor.web3.Keypair.generate().publicKey,
+          nft: openNft.publicKey,
+          collection: collectionKeypair.publicKey,
+          updateAuthority,
+          oracle,
+          mplCoreProgram: MPL_CORE_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .rpc();
+      throw new Error(
+        "Transfer unexpectedly succeeded before the Oracle crank"
+      );
+    } catch (error) {
+      expect(String(error)).to.contain(
+        "Crank the transfer Oracle before transferring"
+      );
+    }
+
+    await program.methods
+      .crankTransferOracle()
+      .accountsPartial({
+        cranker: provider.wallet.publicKey,
+        collection: collectionKeypair.publicKey,
+        oracle,
+        crankVault,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+
+    await program.methods
+      .transferNft()
+      .accountsPartial({
+        user: provider.wallet.publicKey,
+        newOwner: anchor.web3.Keypair.generate().publicKey,
+        nft: openNft.publicKey,
+        collection: collectionKeypair.publicKey,
+        updateAuthority,
+        oracle,
+        mplCoreProgram: MPL_CORE_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+
+    await advanceTime({ absoluteTimestamp: (openTimestamp + 8 * 3600) * 1000 });
+    await program.methods
+      .crankTransferOracle()
+      .accountsPartial({
+        cranker: provider.wallet.publicKey,
+        collection: collectionKeypair.publicKey,
+        oracle,
+        crankVault,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+
+    try {
+      await program.methods
+        .transferNft()
+        .accountsPartial({
+          user: provider.wallet.publicKey,
+          newOwner: anchor.web3.Keypair.generate().publicKey,
+          nft: closedNft.publicKey,
+          collection: collectionKeypair.publicKey,
+          updateAuthority,
+          oracle,
+          mplCoreProgram: MPL_CORE_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .rpc();
+      throw new Error("Transfer unexpectedly succeeded outside the UTC window");
+    } catch (error) {
+      expect(String(error)).to.contain("NFT transfers are currently closed");
+    }
   });
 });
