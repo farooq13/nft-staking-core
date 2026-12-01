@@ -47,4 +47,16 @@ pub mod nft_staking_core {
     pub fn burn_staked_nft(ctx: Context<BurnStakedNft>) -> Result<()> {
         ctx.accounts.burn_staked_nft(&ctx.bumps)
     }
+
+    pub fn crank_transfer_oracle(ctx: Context<CrankTransferOracle>) -> Result<()> {
+        ctx.accounts.crank_transfer_oracle(&ctx.bumps)
+    }
+
+    pub fn fund_crank_vault(ctx: Context<FundCrankVault>, lamports: u64) -> Result<()> {
+        ctx.accounts.fund_crank_vault(lamports)
+    }
+
+    pub fn transfer_nft(ctx: Context<TransferNft>) -> Result<()> {
+        ctx.accounts.transfer_nft()
+    }
 }
